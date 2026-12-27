@@ -48,6 +48,8 @@ pub fn post_form(url: &str, field: &str, body: &str) -> Result<Vec<u8>> {
     h.http_headers(headers)?;
     match perform(h, &format!("POST {url}"))? {
         (200, b) => Ok(b),
+        // An HTML error page says no more than its status.
+        (c, b) if b.trim_ascii_start().starts_with(b"<") => bail!("POST {url}: HTTP {c}"),
         (c, b) => bail!(
             "POST {url}: HTTP {c}: {}",
             String::from_utf8_lossy(&b[..b.len().min(300)])

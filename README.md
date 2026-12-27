@@ -26,6 +26,12 @@ Options worth knowing (`--help` lists all):
 - `-l, --lang ru`: label language, falling back to English, Latin, local.
   Without it labels use OSM `name`, the local language and scale bar units are `km`/`m`.
 - `--dem mapterhorn|aws`: elevation source.
+- `--overpass URL`: Overpass API server, default `overpass-api.de`. Repeat
+  it, or separate by commas, to try several in turn until one answers; or
+  set `TRACKSKETCH_OVERPASS`, e.g. in a shell profile:
+
+      export TRACKSKETCH_OVERPASS=https://overpass-api.de/api/interpreter,https://maps.mail.ru/osm/tools/overpass/api/interpreter,https://overpass.private.coffee/api/interpreter
+
 - `--dump-style style.json`: the generated MapLibre style, to tweak in
   Maputnik; `--style style.json` renders it back for the same GPX.
 
@@ -50,8 +56,9 @@ Options worth knowing (`--help` lists all):
   10 (tiles: from 13), tracks (`highway=track`, dashed) from zoom 10.5
   except on river trips (tiles: from 14). Named rivers come along too, to
   letter each one along its smoothed course. Answers are cached for 30 days
-  in `$XDG_CACHE_HOME/tracksketch/overpass`; if Overpass fails, the map is
-  drawn from the tiles alone.
+  in `$XDG_CACHE_HOME/tracksketch/overpass`, whichever server gave them; a
+  partial answer (the server ran out of time or memory) is not used. If no
+  server answers, the map is drawn from the tiles alone.
 - Contours: [Mapterhorn](https://mapterhorn.com) terrain tiles (Copernicus
   GLO-30 and national DEMs, Armenia included) or AWS Terrain Tiles; cached in
   `$XDG_CACHE_HOME/tracksketch`.

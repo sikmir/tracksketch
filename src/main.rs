@@ -56,6 +56,16 @@ struct Cli {
     /// Elevation source for contours.
     #[arg(long, value_enum, default_value_t = dem::Source::Mapterhorn)]
     dem: dem::Source,
+    /// Overpass API server; repeat (or separate by commas) to try several in
+    /// turn until one answers.
+    #[arg(
+        long = "overpass",
+        value_name = "URL",
+        env = "TRACKSKETCH_OVERPASS",
+        value_delimiter = ',',
+        default_value = overpass::ENDPOINT
+    )]
+    overpass: Vec<String>,
     /// Also write the generated MapLibre style (e.g. to tweak in Maputnik).
     #[arg(long)]
     dump_style: Option<PathBuf>,
@@ -106,7 +116,7 @@ fn main() -> Result<()> {
     };
     let z = frame.zoom();
     let (rail, tracks, rivers, waterlines) =
-        match overpass::fetch(&frame, profile.streams(z), profile.tracks(z)) {
+        match overpass::fetch(&frame, profile.streams(z), profile.tracks(z), &cli.overpass) {
             Ok(a) => (
                 Some(overpass::railways(&a)),
                 profile.tracks(z).then(|| overpass::tracks(&a)),

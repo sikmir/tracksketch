@@ -4,11 +4,12 @@
 //! next to the route vanishes from a whole-trip map. Overpass has them all.
 
 use crate::frame::{self, Frame};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime};
 
-const ENDPOINT: &str = "https://overpass-api.de/api/interpreter";
+/// The default Overpass server (`--overpass` gives others).
+pub const ENDPOINT: &str = "https://overpass-api.de/api/interpreter";
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 
 /// FNV-1a: a stable cache key (std's hasher may change between releases).
@@ -33,25 +34,55 @@ fn bbox(f: &Frame) -> String {
     )
 }
 
-/// Runs `query`, cached for 30 days under $XDG_CACHE_HOME/tracksketch/overpass.
-fn run(query: &str) -> Result<Value> {
+/// Runs `query` on the first of `servers` that answers, cached for 30 days
+/// under $XDG_CACHE_HOME/tracksketch/overpass. The cache key is the query
+/// alone: every server holds the same OSM data.
+fn run(query: &str, servers: &[String]) -> Result<Value> {
     let path = crate::http::cache_dir()
         .join("overpass")
         .join(format!("{:016x}.json", fnv(query)));
     let fresh = std::fs::metadata(&path)
         .and_then(|m| m.modified())
         .is_ok_and(|t| SystemTime::now().duration_since(t).unwrap_or_default() < MAX_AGE);
-    let body = if fresh {
-        std::fs::read(&path)?
-    } else {
-        let b = crate::http::post_form(ENDPOINT, "data", query)?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).ok();
-            std::fs::write(&path, &b).ok();
+    if fresh {
+        return serde_json::from_slice(&std::fs::read(&path)?)
+            .context("parse cached Overpass answer");
+    }
+    let mut errors = Vec::new();
+    for server in servers {
+        match ask(server, query) {
+            Ok((answer, body)) => {
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir).ok();
+                    std::fs::write(&path, &body).ok();
+                }
+                return Ok(answer);
+            }
+            Err(e) => {
+                if servers.len() > 1 {
+                    eprintln!("Overpass {server} failed: {e:#}");
+                }
+                errors.push(e);
+            }
         }
-        b
-    };
-    serde_json::from_slice(&body).context("parse Overpass answer")
+    }
+    match errors.pop() {
+        Some(e) if servers.len() == 1 => Err(e),
+        _ => bail!("no Overpass server answered"),
+    }
+}
+
+/// One server's complete answer and its raw body. A server that runs out of
+/// time or memory still answers 200, with what it got so far and a remark;
+/// such a partial answer is an error, not to be drawn or cached.
+fn ask(server: &str, query: &str) -> Result<(Value, Vec<u8>)> {
+    let body = crate::http::post_form(server, "data", query)?;
+    let answer: Value =
+        serde_json::from_slice(&body).with_context(|| format!("parse answer of {server}"))?;
+    if let Some(remark) = answer["remark"].as_str().filter(|r| r.contains("error")) {
+        bail!("{server}: {remark}");
+    }
+    Ok((answer, body))
 }
 
 /// Ways from an `out geom` answer that pass `keep`, as GeoJSON lines with
@@ -93,7 +124,7 @@ fn lines(answer: &Value, keep: impl Fn(&Value) -> bool, props: impl Fn(&Value) -
 ///
 /// The tiles carry the rest: areas (sea, lakes, glaciers), the road
 /// backbone, settlements and peaks with their ranks, borders.
-pub fn fetch(f: &Frame, streams: bool, tracks: bool) -> Result<Value> {
+pub fn fetch(f: &Frame, streams: bool, tracks: bool, servers: &[String]) -> Result<Value> {
     let b = bbox(f);
     let waterways = if streams {
         "river|canal|stream"
@@ -111,7 +142,7 @@ pub fn fetch(f: &Frame, streams: bool, tracks: bool) -> Result<Value> {
          way[\"waterway\"~\"^({waterways})$\"]({b});\
          {track});out geom;"
     );
-    run(&q)
+    run(&q, servers)
 }
 
 /// The railways in a `fetch` answer.
