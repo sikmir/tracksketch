@@ -95,39 +95,6 @@ fn main() -> Result<()> {
     };
     let frame = Frame::fit(&focus, cli.pad, cli.width, cli.height, 15.0);
 
-    let interval = match cli.contours.as_deref() {
-        None | Some("auto") => profile.contours().then_some(None),
-        Some("off") => None,
-        Some(v) => Some(Some(
-            v.parse::<f64>()
-                .context("--contours: metres, auto or off")?,
-        )),
-    };
-    let mut attribution = String::from("© OpenStreetMap, OpenMapTiles");
-    let contours = match interval {
-        Some(interval) => {
-            let grid = dem::load(cli.dem, &frame)?;
-            let c = contours::build(grid, &frame, interval, profile.contour_spacing())?;
-            eprintln!("contours: {} m, index {} m", c.interval, c.index);
-            attribution += &format!(", {}", cli.dem.attribution());
-            Some(c.geojson)
-        }
-        None => None,
-    };
-    let z = frame.zoom();
-    let (rail, tracks, rivers, waterlines) =
-        match overpass::fetch(&frame, profile.streams(z), profile.tracks(z), &cli.overpass) {
-            Ok(a) => (
-                Some(overpass::railways(&a)),
-                profile.tracks(z).then(|| overpass::tracks(&a)),
-                Some(labels::river_lines(&a, &frame)),
-                Some(overpass::waterlines(&a)),
-            ),
-            Err(e) => {
-                eprintln!("Overpass failed, drawing the tiles' data only: {e:#}");
-                (None, None, None, None)
-            }
-        };
     eprintln!(
         "profile: {profile:?}, {} days, zoom {:.2}, {}x{} px",
         trip.days.len(),
@@ -135,22 +102,16 @@ fn main() -> Result<()> {
         frame.width,
         frame.height
     );
-
-    let overlays = style::Overlays {
-        track: overlay::track(&trip, day),
-        contours,
-        furniture: overlay::furniture(&frame, cli.lang.as_deref(), &attribution),
-        rail,
-        rivers,
-        waterlines,
-        tracks,
-    };
     let style = match &cli.style {
+        // A dumped style carries its overlays: no contours or Overpass needed.
         Some(p) => serde_json::from_str(
             &std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?,
         )
         .with_context(|| format!("parse {}", p.display()))?,
-        None => style::build(&frame, profile, cli.lang.as_deref(), &overlays),
+        None => {
+            let overlays = overlays(&cli, &trip, day, profile, &frame)?;
+            style::build(&frame, profile, cli.lang.as_deref(), &overlays)
+        }
     };
     if let Some(p) = &cli.dump_style {
         std::fs::write(p, serde_json::to_string_pretty(&style)?)?;
@@ -170,6 +131,49 @@ fn main() -> Result<()> {
     render(&frame, cli.ratio, &style, &output)?;
     eprintln!("wrote {}", output.display());
     Ok(())
+}
+
+/// Everything drawn over the base tiles. Fails if Overpass gives no complete
+/// answer: a map without its data would differ from the same map made when
+/// the server is up, so none is made.
+fn overlays(
+    cli: &Cli,
+    trip: &Trip,
+    day: Option<usize>,
+    profile: Profile,
+    frame: &Frame,
+) -> Result<style::Overlays> {
+    let interval = match cli.contours.as_deref() {
+        None | Some("auto") => profile.contours().then_some(None),
+        Some("off") => None,
+        Some(v) => Some(Some(
+            v.parse::<f64>()
+                .context("--contours: metres, auto or off")?,
+        )),
+    };
+    let mut attribution = String::from("© OpenStreetMap, OpenMapTiles");
+    let contours = match interval {
+        Some(interval) => {
+            let grid = dem::load(cli.dem, frame)?;
+            let c = contours::build(grid, frame, interval, profile.contour_spacing())?;
+            eprintln!("contours: {} m, index {} m", c.interval, c.index);
+            attribution += &format!(", {}", cli.dem.attribution());
+            Some(c.geojson)
+        }
+        None => None,
+    };
+    let z = frame.zoom();
+    let a = overpass::fetch(frame, profile.streams(z), profile.tracks(z), &cli.overpass)
+        .context("Overpass (no map is drawn without its data; try again later or add servers with --overpass)")?;
+    Ok(style::Overlays {
+        track: overlay::track(trip, day),
+        contours,
+        furniture: overlay::furniture(frame, cli.lang.as_deref(), &attribution),
+        rail: overpass::railways(&a),
+        rivers: labels::river_lines(&a, frame),
+        waterlines: overpass::waterlines(&a),
+        tracks: profile.tracks(z).then(|| overpass::tracks(&a)),
+    })
 }
 
 fn render(frame: &Frame, ratio: f32, style: &serde_json::Value, out: &PathBuf) -> Result<()> {

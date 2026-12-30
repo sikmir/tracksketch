@@ -58,7 +58,8 @@ Options worth knowing (`--help` lists all):
   letter each one along its smoothed course. Answers are cached for 30 days
   in `$XDG_CACHE_HOME/tracksketch/overpass`, whichever server gave them; a
   partial answer (the server ran out of time or memory) is not used. If no
-  server answers, the map is drawn from the tiles alone.
+  server gives a complete answer, no map is drawn: the same GPX always
+  makes the same map. Try again later, or list more servers with `--overpass`.
 - Contours: [Mapterhorn](https://mapterhorn.com) terrain tiles (Copernicus
   GLO-30 and national DEMs, Armenia included) or AWS Terrain Tiles; cached in
   `$XDG_CACHE_HOME/tracksketch`.

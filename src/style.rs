@@ -106,15 +106,15 @@ pub struct Overlays {
     pub track: Value,
     pub contours: Option<Value>,
     pub furniture: Value,
-    /// Railways from Overpass; None draws the tiles' (generalised) ones.
-    pub rail: Option<Value>,
-    /// River label lines (labels.rs); None labels the tiles' river lines.
-    pub rivers: Option<Value>,
+    /// Railways from Overpass (the tiles keep only main lines below zoom 10).
+    pub rail: Value,
+    /// River label lines (labels.rs).
+    pub rivers: Value,
     /// Streams and unnamed rivers and canals from Overpass (the tiles have
-    /// them only from zoom 13 and 12); None draws the tiles' ones.
-    pub waterlines: Option<Value>,
-    /// highway=track from Overpass (the tiles have it only from zoom 14);
-    /// None draws the tiles' ones.
+    /// them only from zoom 13 and 12).
+    pub waterlines: Value,
+    /// highway=track from Overpass (the tiles have it only from zoom 14),
+    /// when the profile draws tracks at this zoom.
     pub tracks: Option<Value>,
 }
 
@@ -197,11 +197,6 @@ pub fn build(frame: &Frame, profile: Profile, lang: Option<&str>, ov: &Overlays)
     // Rivers and streams. Streams are thinner, so that a river mapped as a
     // stream still reads as a lesser watercourse, not as nothing.
     let rivers = profile.waterways(z);
-    let tiled: &[&str] = if ov.waterlines.is_some() {
-        &["river", "canal"]
-    } else {
-        rivers
-    };
     let width = json!([
         "match",
         ["get", "class"],
@@ -211,22 +206,25 @@ pub fn build(frame: &Frame, profile: Profile, lang: Option<&str>, ov: &Overlays)
         1.2,
         STREAM_W
     ]);
-    if let Some(w) = &ov.waterlines {
-        sources["waterlines"] = geojson(w);
-        for (id, intermittent) in [("waterline", false), ("waterline-intermittent", true)] {
-            let mut l = json!({
-                "id": id, "type": "line", "source": "waterlines",
-                "filter": ["==", ["get", "intermittent"], intermittent],
-                "layout": { "line-cap": "round", "line-join": "round" },
-                "paint": { "line-color": WATER_LINE, "line-width": width },
-            });
-            if intermittent {
-                l = dashed(l, &[4.0, 2.0]);
-            }
-            layers.push(l);
+    sources["waterlines"] = geojson(&ov.waterlines);
+    for (id, intermittent) in [("waterline", false), ("waterline-intermittent", true)] {
+        let mut l = json!({
+            "id": id, "type": "line", "source": "waterlines",
+            "filter": ["==", ["get", "intermittent"], intermittent],
+            "layout": { "line-cap": "round", "line-join": "round" },
+            "paint": { "line-color": WATER_LINE, "line-width": width },
+        });
+        if intermittent {
+            l = dashed(l, &[4.0, 2.0]);
         }
+        layers.push(l);
     }
-    let flowing = json!(["all", class_in(tiled), ["!=", ["get", "brunnel"], "tunnel"]]);
+    // The tiles' named rivers and canals; Overpass gives the rest.
+    let flowing = json!([
+        "all",
+        class_in(&["river", "canal"]),
+        ["!=", ["get", "brunnel"], "tunnel"]
+    ]);
     let mut l = line(
         "waterway",
         "waterway",
@@ -293,25 +291,14 @@ pub fn build(frame: &Frame, profile: Profile, lang: Option<&str>, ov: &Overlays)
         ));
     }
     // Tracks: dashed, so a dirt road never reads as a paved one.
-    if profile.tracks(z) {
-        let mut l = dashed(
-            line(
-                "track-road",
-                "transportation",
-                class_in(&["track"]),
-                road,
-                TRACK_W * k,
-            ),
-            &[4.0, 2.0],
-        );
-        if let Some(t) = &ov.tracks {
-            sources["tracks"] = geojson(t);
-            l["source"] = json!("tracks");
-            let o = l.as_object_mut().unwrap();
-            o.remove("source-layer");
-            o.remove("filter");
-        }
-        layers.push(l);
+    if let Some(t) = &ov.tracks {
+        sources["tracks"] = geojson(t);
+        let mut l = line("track-road", "", json!(true), road, TRACK_W * k);
+        l["source"] = json!("tracks");
+        let o = l.as_object_mut().unwrap();
+        o.remove("source-layer");
+        o.remove("filter");
+        layers.push(dashed(l, &[4.0, 2.0]));
     }
     if z >= 11.0 {
         layers.push(line(
@@ -354,34 +341,16 @@ pub fn build(frame: &Frame, profile: Profile, lang: Option<&str>, ov: &Overlays)
     // Railways above roads and heavier than them: a station is how one
     // gets to the route, so the line has to stand out. The classic
     // black-and-white symbol: a black line with white dashes inside.
-    let (mut rail, mut rail_dash) = match &ov.rail {
-        Some(r) => {
-            sources["rail"] = geojson(r);
-            let mut l = line("rail", "", json!(["!", ["get", "tunnel"]]), INK, RAIL_W);
-            l["source"] = json!("rail");
-            l.as_object_mut().unwrap().remove("source-layer");
-            let mut d = l.clone();
-            d["id"] = json!("rail-dash");
-            d["paint"]["line-color"] = json!(BG);
-            d["paint"]["line-width"] = json!(RAIL_DASH_W);
-            (l, d)
-        }
-        None => {
-            let rail = class_in(&["rail"]);
-            (
-                line(
-                    "rail",
-                    "transportation",
-                    json!(["all", rail, ["!=", ["get", "service"], "yard"]]),
-                    INK,
-                    RAIL_W,
-                ),
-                line("rail-dash", "transportation", rail, BG, RAIL_DASH_W),
-            )
-        }
-    };
+    sources["rail"] = geojson(&ov.rail);
+    let mut rail = line("rail", "", json!(["!", ["get", "tunnel"]]), INK, RAIL_W);
+    rail["source"] = json!("rail");
+    rail.as_object_mut().unwrap().remove("source-layer");
     rail["layout"]["line-cap"] = json!("butt");
-    rail_dash = dashed(rail_dash, &[3.0, 3.0]);
+    let mut rail_dash = rail.clone();
+    rail_dash["id"] = json!("rail-dash");
+    rail_dash["paint"]["line-color"] = json!(BG);
+    rail_dash["paint"]["line-width"] = json!(RAIL_DASH_W);
+    let rail_dash = dashed(rail_dash, &[3.0, 3.0]);
     layers.push(rail);
     layers.push(rail_dash);
 
@@ -452,25 +421,18 @@ pub fn build(frame: &Frame, profile: Profile, lang: Option<&str>, ov: &Overlays)
     // River names go beside the river, so a route along it stays unbroken,
     // and along its smoothed trend when we have one (see labels.rs): on the
     // raw line meandering rivers find no place for a word.
-    let mut river_label = json!({
-        "id": "waterway-label", "type": "symbol", "source": "omt", "source-layer": "waterway",
+    sources["river-labels"] = geojson(&ov.rivers);
+    layers.push(json!({
+        "id": "waterway-label", "type": "symbol", "source": "river-labels",
         "filter": class_in(rivers),
         "layout": {
-            "symbol-placement": "line", "symbol-spacing": 250, "text-max-angle": 60,
+            "symbol-placement": "line", "symbol-spacing": 400, "text-max-angle": 25,
             "text-offset": [0, -0.85],
             "text-field": name(lang), "text-font": [ITALIC],
             "text-size": ["match", ["get", "class"], "stream", 10, 11.5], "text-letter-spacing": 0.05,
         },
         "paint": halo(WATER_TEXT),
-    });
-    if let Some(r) = &ov.rivers {
-        sources["river-labels"] = geojson(r);
-        river_label["source"] = json!("river-labels");
-        river_label.as_object_mut().unwrap().remove("source-layer");
-        river_label["layout"]["symbol-spacing"] = json!(400);
-        river_label["layout"]["text-max-angle"] = json!(25);
-    }
-    layers.push(river_label);
+    }));
     layers.push(json!({
         "id": "water-label", "type": "symbol", "source": "omt", "source-layer": "water_name",
         "filter": ["match", ["geometry-type"], ["Point", "MultiPoint"], true, false],
